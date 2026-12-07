@@ -52,7 +52,7 @@ Twee manieren:
 Ziet een sensor te weinig verschil tussen wit en zwart, dan meldt de robot dit en blijft hij als niet gekalibreerd staan.
 
 ### settings
-Standaardwaarden (na `reset`): power 90, max 180, diff 0,5, kp 0,03, ki 0, kd 0,2, cycle 3000 µs.
+Standaardwaarden (na `reset`): power 120, max 180, diff 0,8, kp 0,75, ki 0, kd 0,75, cycle 3500 µs.
 
 De robot rijdt stabiel met volgende parameters:
 

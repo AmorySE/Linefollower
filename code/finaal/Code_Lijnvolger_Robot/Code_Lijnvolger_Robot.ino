@@ -7,6 +7,8 @@
 // - Start/stop-knop op D2 (naar GND, INPUT_PULLUP) via een hardware-interrupt.
 //   Na elke keer opstarten: 1e klik = kalibreren (5 s zwaaien), 2e klik = rijden,
 //   daarna wisselt elke klik tussen stop en rijden.
+// - Lichtonderdrukking: LEDON van de QTR-8A hangt aan D4. Elke meting gebeurt met de
+//   IR-ledjes uit en aan; het verschil is de weerkaatsing, het omgevingslicht valt weg.
 // - STBY (nSLEEP) van de DRV8833-module hangt vast aan +5V (zie schema): de driver staat
 //   altijd aan, daarom wordt STBY niet vanuit de code aangestuurd.
 // - Koppel de HC-06 los tijdens het uploaden (D0/D1 delen de USB-verbinding).
@@ -19,6 +21,7 @@ const int LINKS_2  = 6;    // AIN2
 const int RECHTS_1 = 9;    // BIN1
 const int RECHTS_2 = 10;   // BIN2
 const int SENSOR_PIN[8] = {A0, A1, A2, A3, A4, A5, A6, A7};
+const int LEDON_PIN = 4;   // LEDON van de QTR-8A
 const int KNOP = 2;        // knop naar GND (interrupt INT0)
 const int STATUS_LED = LED_BUILTIN;   // D13: aan = rijden, knipperen = kalibreren
 
@@ -29,7 +32,11 @@ const bool LINKS_OMKEREN    = false;  // true als linkerwiel achteruit draait bi
 const bool RECHTS_OMKEREN   = false;  // idem voor rechts
 
 const long BAUD = 9600;                       // standaardbaudrate HC-06
-const unsigned long ONDERBREKING_MS = 150;    // lijn even kwijt (onderbreking): rechtdoor blijven rijden
+const unsigned int SETTLE_US = 250;           // wachttijd na het schakelen van de IR-ledjes
+const unsigned long ONDERBREKING_MS = 60;     // lijn even kwijt (onderbreking): blijf in dezelfde richting sturen
+const int ZOEK_MIN = 70;                      // minimale PWM tijdens het zoeken naar de lijn
+const float REMMEN = 0.3;                     // 0..1: zoveel daalt de basissnelheid bij de grootste fout
+const float SCHERP_DRAAI = 2800;              // |fout| groter dan dit: scherp draaien (zet op 3500 om uit te zetten)
 const unsigned long LIJN_KWIJT_STOP = 1500;   // zo lang zonder lijn -> stoppen
 const int KRUISPUNT_SENSOREN = 6;             // zoveel sensoren op zwart = kruispunt -> rechtdoor
 const unsigned long DEBOUNCE_MS = 250;
@@ -58,7 +65,7 @@ Instellingen inst;
 void controleerKalibratie();
 
 // ===== Variabelen =====
-int ruw[8];                // laatst gemeten ADC-waarden 0..1023
+int ruw[8];                // laatst gemeten waarden 0..1023 (na lichtonderdrukking)
 int donker[8];             // 0 = wit, 1000 = zwart (na kalibratie)
 bool rijden = false;
 bool sessieGekalibreerd = false;   // sinds het opstarten al gekalibreerd (knop: 1e klik = kalibreren)
@@ -82,13 +89,13 @@ byte cmdLengte = 0;
 void standaardInstellingen() {
   inst.magic = EEPROM_MAGIC;
   inst.versie = EEPROM_VERSIE;
-  inst.power = 90;
+  inst.power = 120;
   inst.maxSpeed = 180;     // begrenzing: 6V-motoren op 7,4 V
-  inst.diff = 0.5;
-  inst.kp = 0.03;
+  inst.diff = 0.8;
+  inst.kp = 0.75;
   inst.ki = 0.0;
-  inst.kd = 0.2;
-  inst.cycle = 3000;
+  inst.kd = 0.75;
+  inst.cycle = 3500;
   inst.debug = false;
   inst.gekalibreerd = false;
   for (int i = 0; i < 8; i++) { inst.wit[i] = 0; inst.zwart[i] = 1023; }
@@ -134,24 +141,44 @@ void stopMotoren() {
 // Correctie verdelen over beide wielen: het buitenste wiel versnelt met diff * |output|,
 // het binnenste wiel vertraagt met (1 - diff) * |output|.
 void stuur(float output) {
+  float basis = inst.power * (1.0 - REMMEN * constrain(fabs(laatsteFout) / 3500.0, 0.0, 1.0));
   float links, rechts;
   if (output >= 0) {
-    links  = inst.power + inst.diff * output;
-    rechts = inst.power - (1 - inst.diff) * output;
+    links  = basis + inst.diff * output;
+    rechts = basis - (1 - inst.diff) * output;
   } else {
-    links  = inst.power + (1 - inst.diff) * output;
-    rechts = inst.power - inst.diff * output;
+    links  = basis + (1 - inst.diff) * output;
+    rechts = basis - inst.diff * output;
   }
   motorLinks((int)links);
   motorRechts((int)rechts);
 }
 
 // ===== Sensoren =====
+// Lichtonderdrukking: eerst met de IR-ledjes uit (alleen omgevingslicht), dan met de ledjes
+// aan (omgevingslicht + weerkaatsing). Verschil = weerkaatsing. De uitkomst wordt omgezet
+// naar dezelfde richting als een gewone meting: wit = laag, zwart = hoog.
 void leesRuw() {
+  int aan[8], uit[8];
+
+  digitalWrite(LEDON_PIN, LOW);                // ledjes uit
+  delayMicroseconds(SETTLE_US);
   for (int i = 0; i < 8; i++) {
     int pin = SENSOR_PIN[SENSOR_OMGEKEERD ? 7 - i : i];
-    analogRead(pin);                 // eerste meting na kanaalwissel weggooien
-    ruw[i] = analogRead(pin);
+    analogRead(pin);                           // eerste meting na kanaalwissel weggooien
+    uit[i] = analogRead(pin);
+  }
+
+  digitalWrite(LEDON_PIN, HIGH);               // ledjes aan
+  delayMicroseconds(SETTLE_US);
+  for (int i = 0; i < 8; i++) {
+    int pin = SENSOR_PIN[SENSOR_OMGEKEERD ? 7 - i : i];
+    analogRead(pin);
+    aan[i] = analogRead(pin);
+  }
+
+  for (int i = 0; i < 8; i++) {
+    ruw[i] = constrain(1023 - (uit[i] - aan[i]), 0, 1023);
   }
 }
 
@@ -171,17 +198,20 @@ void leesSensoren() {
 // kruispunt = true als (bijna) alle sensoren zwart zien.
 int leesPositie(bool &lijn, bool &kruispunt) {
   leesSensoren();
-  long som = 0, gewogen = 0;
-  int hoogste = 0, aantalZwart = 0;
+  int hoogste = 0, piek = 0, aantalZwart = 0;
   for (int i = 0; i < 8; i++) {
-    if (donker[i] > hoogste) hoogste = donker[i];
+    if (donker[i] > hoogste) { hoogste = donker[i]; piek = i; }
     if (donker[i] > 500) aantalZwart++;
+  }
+  lijn = (hoogste > 200);
+  kruispunt = (aantalZwart >= KRUISPUNT_SENSOREN);
+  if (!lijn || kruispunt) return laatstePositie;
+
+  long som = 0, gewogen = 0;
+  for (int i = max(0, piek - 2); i <= min(7, piek + 2); i++) {   // alleen rond de piek
     gewogen += (long)donker[i] * i * 1000;
     som += donker[i];
   }
-  lijn = (hoogste > 200 && som > 0);
-  kruispunt = (aantalZwart >= KRUISPUNT_SENSOREN);
-  if (!lijn || kruispunt) return laatstePositie;
   laatstePositie = gewogen / som;
   return laatstePositie;
 }
@@ -226,7 +256,7 @@ void kalibreerZwaai() {
   }
   digitalWrite(STATUS_LED, LOW);
   for (int i = 0; i < 8; i++) {
-    inst.wit[i]   = minW[i];   // wit reflecteert veel IR -> lage spanning
+    inst.wit[i]   = minW[i];   // wit reflecteert veel IR -> lage waarde
     inst.zwart[i] = maxW[i];
   }
   knopGedrukt = false;         // knopdruk tijdens het kalibreren negeren
@@ -438,10 +468,10 @@ void regel() {
   if (!lijn) {
     unsigned long weg = nu - laatstGezien;
     if (weg < ONDERBREKING_MS) {
-      stuur(0);                                   // korte onderbreking: rechtdoor
+      stuur(laatsteOutput);                       // korte onderbreking: blijf in dezelfde bocht sturen
     } else if (weg < LIJN_KWIJT_STOP) {
       // lijn kwijt: draai naar de kant waar de lijn het laatst was
-      int zoek = inst.power / 2;
+      int zoek = max(inst.power / 2, ZOEK_MIN);
       if (laatstePositie < 3500) { motorLinks(-zoek); motorRechts(zoek); }
       else                       { motorLinks(zoek);  motorRechts(-zoek); }
     } else {
@@ -458,6 +488,14 @@ void regel() {
   integraal = constrain(integraal, -50000, 50000);
   float afgeleide = foutWaarde - laatsteFout;
   laatsteFout = foutWaarde;
+
+  if (fabs(foutWaarde) > SCHERP_DRAAI) {          // lijn zit helemaal aan de rand: scherp draaien
+    int p = max(inst.power, ZOEK_MIN);
+    if (foutWaarde > 0) { motorLinks(p);  motorRechts(-p); }
+    else                { motorLinks(-p); motorRechts(p); }
+    laatsteOutput = 0;
+    return;
+  }
 
   laatsteOutput = inst.kp * foutWaarde + inst.ki * integraal + inst.kd * afgeleide;
   stuur(laatsteOutput);
@@ -484,8 +522,12 @@ void setup() {
   pinMode(RECHTS_1, OUTPUT);
   pinMode(RECHTS_2, OUTPUT);
   pinMode(STATUS_LED, OUTPUT);
+  pinMode(LEDON_PIN, OUTPUT);
+  digitalWrite(LEDON_PIN, HIGH);                 // IR-ledjes aan
   pinMode(KNOP, INPUT_PULLUP);
   stopMotoren();
+
+  ADCSRA = (ADCSRA & 0xF8) | 0x05;               // snellere ADC: deler 32 (ongeveer 500 kHz)
 
   Serial.begin(BAUD);
   Serial.println(F("Line follower gestart. Typ 'help' voor de commando's."));

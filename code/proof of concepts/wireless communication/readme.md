@@ -18,14 +18,14 @@ De HC-06 maakt via Serial Bluetooth Terminal verbinding met een smartphone. De c
 | TXD | D0/RX (rechtstreeks) |
 | RXD | D1/TX via spanningsdeler |
 
-De RX van de HC-06 werkt met 3,3 V-signalen, de Arduino stuurt 5 V. Daarom zit er een spanningsdeler tussen D1/TX en RXD:
+De RX van de HC-06 werkt met 3,3 V-signalen, de Arduino stuurt 5 V. Daarom zit er een spanningsdeler tussen D1/TX en RXD: R3 (1 kΩ) in serie, en R1 + R2 (samen 2 kΩ) van het knooppunt naar GND.
 
 ```
-D1/TX ──[ R1 1kΩ ]──●──── RXD (HC-06)
+D1/TX ──[ R3 1kΩ ]──●──── RXD (HC-06)
+                    │
+                [ R1 1kΩ ]
                     │
                 [ R2 1kΩ ]
-                    │
-                [ R3 1kΩ ]
                     │
                    GND
 ```

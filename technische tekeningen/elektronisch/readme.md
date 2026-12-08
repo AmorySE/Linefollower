@@ -39,7 +39,7 @@ Het schema komt overeen met de schema's van de proofs of concept in `code/proof 
 | 1 … 8 | A0 … A7 |
 | VCC | +5V |
 | GND | GND |
-| LEDON | niet aangesloten (intern opgetrokken, IR-leds altijd aan) |
+| LEDON | D4 (IR-ledjes aan en uit schakelen voor de lichtonderdrukking) |
 
 ### Bluetooth (HC-06)
 
